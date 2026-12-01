@@ -8,10 +8,11 @@ instead of a script.
 Standard library only: nothing to install.
 
 ```sh
-harness/run.sh                      # http://127.0.0.1:8790, gemini-2.5-flash
-harness/run.sh --model gemini-3.5-flash
+harness/run.sh                      # http://127.0.0.1:8790, gemini-4-hydrogen, thinking low
+harness/run.sh --thinking-level medium
+harness/run.sh --model gemini-4-neon
 harness/run.sh --no-llm             # serve the API, never call a model
-cd harness && python -m pytest -q   # 51 tests, no network
+cd harness && python -m pytest -q   # 58 tests, no network
 ```
 
 `GEMINI_API_KEY` is read from the environment or `~/.env`. It is never
@@ -96,7 +97,8 @@ tracked, and `NANDA_HARNESS_AGENTS` pins which names are allowed at all
 | `NANDA_HARNESS_HOST` | `127.0.0.1` | `0.0.0.0` to accept from outside |
 | `NANDA_HARNESS_TOKEN` | — | the shared secret; required for a public bind |
 | `GEMINI_API_KEY` | — | without it the harness serves and the town stays scripted |
-| `NANDA_HARNESS_MODEL` | `gemini-2.5-flash` | |
+| `NANDA_HARNESS_MODEL` | `gemini-4-hydrogen` | |
+| `NANDA_THINKING_LEVEL` | `low` | gemini-4-* only: `low` / `medium` / `high` / `xhigh` (Gemini 4 refuses `minimal`). Unset, Hydrogen would think at `high`: ~40 s a decision, past the 20 s timeout. Older flash models get a zero thinking budget instead |
 | `NANDA_MAX_PER_MINUTE` / `_HOUR` / `_DAY` | 40 / 1200 / 6000 | model calls |
 | `NANDA_MAX_USD_PER_DAY` / `_TOTAL` | 2 / 20 | rolling 24 h; total since this process started |
 | `NANDA_PER_IP_PER_MINUTE` | 300 | requests. Generous because several Roblox servers can share one egress address; the budget, not this, is what guards the money |
@@ -106,8 +108,11 @@ tracked, and `NANDA_HARNESS_AGENTS` pins which names are allowed at all
 
 The dollar *total* is since the process started: a container that restarts
 forgets it. The rolling-day cap and the per-minute/hour/day call caps are the
-ones to trust, and they bound the worst case on their own
-(6000 calls/day × ~$0.0002 ≈ $1.20).
+ones to trust, and they bound the worst case on their own. On
+gemini-4-hydrogen at thinking `low` one town decision is ~770 tokens in, ~45
+out and ~450 thinking (~3.5 s, measured 2026-11-30): about $0.005, so the
+$2/day cap binds long before 6000 calls/day — roughly 400 model decisions a
+day, after which the town trades on its last stances.
 
 ## The gateway: NANDA Market's monitor and agent slots
 

@@ -20,9 +20,14 @@ import threading
 import time
 from collections import deque
 
-# Gemini list prices, dollars per million tokens (2026-10). Only used for the
-# spend estimate and the dollar ceiling; override with --price-in/--price-out.
+# Gemini list prices, dollars per million tokens (2026-10; gemini-4 2026-12).
+# Only used for the spend estimate and the dollar ceiling; override with
+# --price-in/--price-out. Matched exactly, then by prefix, longest first.
 PRICES = {
+    "gemini-4-hydrogen": (1.50, 7.50),
+    "gemini-4-neon": (3.00, 15.00),
+    "gemini-4-carbon": (4.00, 20.00),
+    "gemini-3.5-flash-lite": (0.30, 2.50),
     "gemini-2.5-flash": (0.30, 2.50),
     "gemini-2.5-flash-lite": (0.10, 0.40),
     "gemini-2.5-pro": (1.25, 10.00),
@@ -35,9 +40,9 @@ DEFAULT_PRICE = (0.30, 2.50)
 def prices_for(model: str) -> tuple[float, float]:
     if model in PRICES:
         return PRICES[model]
-    for name, p in PRICES.items():  # gemini-2.5-flash-002 and friends
+    for name in sorted(PRICES, key=len, reverse=True):  # gemini-2.5-flash-002 and friends
         if model.startswith(name):
-            return p
+            return PRICES[name]
     return DEFAULT_PRICE
 
 

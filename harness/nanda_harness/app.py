@@ -45,7 +45,7 @@ Response:
 
   {"actions": [{"agent": "seller-b", "kind": "seller_pricing", "seq": 3,
                 "quote_pct": 92, "floor_pct": 86, "reason": "undercut_rival",
-                "source": "llm", "model": "gemini-2.5-flash",
+                "source": "llm", "model": "gemini-4-hydrogen",
                 "latency_ms": 1180, "age_ms": 620}],
    "llm": "ready", "pending": 1, "served_ms": 0}
 """

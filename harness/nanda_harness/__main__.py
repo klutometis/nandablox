@@ -8,7 +8,8 @@ from the environment:
   NANDA_HARNESS_HOST       0.0.0.0 to accept from outside; default 127.0.0.1
   NANDA_HARNESS_TOKEN      the shared secret every endpoint but /healthz needs
   GEMINI_API_KEY           the model key
-  NANDA_HARNESS_MODEL      default gemini-2.5-flash
+  NANDA_HARNESS_MODEL      default gemini-4-hydrogen
+  NANDA_THINKING_LEVEL     gemini-4-* only: low (default), medium, high, xhigh
   NANDA_MAX_PER_MINUTE/HOUR/DAY, NANDA_MAX_USD_PER_DAY, NANDA_MAX_USD_TOTAL
   NANDA_PER_IP_PER_MINUTE, NANDA_PER_SERVER_PER_MINUTE, NANDA_GLOBAL_PER_MINUTE
   NANDA_HARNESS_AGENTS     comma-separated allowlist of agent names
@@ -36,6 +37,7 @@ import sys
 
 from .app import serve
 from .brain import Brain, gemini_call
+from .gemini import DEFAULT_MODEL, THINKING_LEVELS
 from .builtins import GeminiSeller, MarketBrain, rules_decide
 from .gateway import Gateway, Registry
 from .limits import Budget, prices_for
@@ -77,7 +79,13 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="nanda_harness", description="LLM agent harness for NANDA Town in Roblox")
     ap.add_argument("--host", default=os.environ.get("NANDA_HARNESS_HOST", "127.0.0.1"))
     ap.add_argument("--port", type=int, default=_int("PORT", 8790))
-    ap.add_argument("--model", default=os.environ.get("NANDA_HARNESS_MODEL", "gemini-2.5-flash"))
+    ap.add_argument("--model", default=os.environ.get("NANDA_HARNESS_MODEL", DEFAULT_MODEL))
+    ap.add_argument(
+        "--thinking-level",
+        choices=THINKING_LEVELS,
+        default=os.environ.get("NANDA_THINKING_LEVEL") or "low",
+        help="gemini-4-* only (older flash models get a zero thinking budget)",
+    )
     ap.add_argument("--interval", type=float, default=_float("NANDA_INTERVAL", 4.0), help="seconds between two model calls for the same agent")
     ap.add_argument("--timeout", type=float, default=_float("NANDA_TIMEOUT", 20.0), help="seconds before a model call is abandoned")
     ap.add_argument("--log", default=os.environ.get("NANDA_HARNESS_LOG", DEFAULT_LOG), help="JSON-lines log of every prompt and decision ('-' for stdout)")
@@ -141,7 +149,7 @@ def main(argv=None) -> int:
     if args.no_llm:
         why = "--no-llm: the game will stay on its scripted policy"
     elif key:
-        call = gemini_call(args.model, key, timeout=args.timeout)
+        call = gemini_call(args.model, key, timeout=args.timeout, thinking_level=args.thinking_level)
         why = f"key found ({len(key)} chars, not shown)"
     else:
         why = f"no GEMINI_API_KEY in the environment or {args.env_file}; the game will stay on its scripted policy"

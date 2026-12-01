@@ -26,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
 from . import schema
-from .gemini import Gemini, GeminiError
+from .gemini import DEFAULT_MODEL, Gemini, GeminiError
 from .limits import Budget
 from .metrics import Metrics
 
@@ -114,7 +114,7 @@ class Brain:
     def __init__(
         self,
         model_call: Callable[[str, dict], tuple[dict, float, dict]] | None = None,
-        model_name: str = "gemini-2.5-flash",
+        model_name: str = DEFAULT_MODEL,
         log_path: str | None = None,
         min_interval: float = 4.0,
         max_workers: int = 2,
@@ -360,9 +360,9 @@ class Brain:
             self.agents.clear()
 
 
-def gemini_call(model: str, api_key: str, timeout: float = 20.0):
+def gemini_call(model: str, api_key: str, timeout: float = 20.0, thinking_level: str | None = "low"):
     """A `model_call` backed by the real Gemini API."""
-    client = Gemini(api_key=api_key, model=model, timeout=timeout)
+    client = Gemini(api_key=api_key, model=model, timeout=timeout, thinking_level=thinking_level)
 
     def call(prompt: str, response_schema: dict):
         return client.json_call(prompt, response_schema)
