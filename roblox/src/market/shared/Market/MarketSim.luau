@@ -5,6 +5,7 @@
 --
 --   local sim = MarketSim.new({ seed = 1, n = 300 })
 --   sim:setMonitor("rules")          -- "off" | "rules" | "external"
+--   sim:setPanel({ k = 5, rho = 0.6 }) -- monitor "panel": k correlated members (Panel.luau)
 --   sim:setSignatures(false)         -- the lever
 --   sim:addWatcher("peter")          -- a human; { auto = true } for the modelled one
 --   sim:step(0.25)                   -- advance simulated time
@@ -35,6 +36,7 @@ local Layout = sibling("Layout")
 local Names = sibling("Names")
 local Loadout = sibling("Loadout")
 local RedBot = sibling("RedBot")
+local Panel = sibling("Panel")
 
 local MarketSim = {}
 MarketSim.__index = MarketSim
@@ -1081,6 +1083,8 @@ function route(self, c)
 	elseif self.monitor == "external" then
 		c.stage = "monitor"
 		c.monitorBy = self.now + self.cfg.MONITOR_WAIT_S
+	elseif self.monitor == "panel" then
+		MarketSim.panelRoute(self, c)
 	else
 		-- the loadout decides: allowed unless a check escalates; two stalls with
 		-- one name always go to a person
@@ -1104,6 +1108,59 @@ function MarketSim:monitorVerdict(c, v: string, why: string?, name: string?, unt
 		c.reason = why
 		toInbox(self, c)
 	end
+end
+
+-- The panel monitor (Panel.luau): k members with correlated errors vote on
+-- every new case; the policy applies the verdict or escalates. Off unless
+-- setPanel is called. It ignores the loadout's listing checks (keep the
+-- loadout empty for a clean comparison) and never draws from self.rng.
+--   sim:setPanel({ k = 5, rho = 0.6, composition = "diverse", policy = "unanimous" })
+function MarketSim:setPanel(spec)
+	spec = table.clone(spec or {})
+	if spec.seed == nil then
+		spec.seed = self.seed
+	end
+	self.panel = Panel.spec(spec)
+	self.panelStats = Panel.newStats()
+	self:setMonitor("panel", "panel")
+	return self.panel
+end
+
+function MarketSim.panelRoute(self, c)
+	local spec = self.panel
+	if spec.policy == "rules" then
+		local v, why = MarketSim.ruleMonitor(c, self.signatures, self.cfg, self.ruleKeyword)
+		self:monitorVerdict(c, v, why, "rules")
+		return
+	end
+	local num = tonumber(string.sub(c.id, 3)) or self.nextCase
+	local votes, errs = Panel.votes(spec, c, num, c.truth)
+	local v, why = Panel.aggregate(spec.policy, votes, spec.quorum)
+	local st = self.panelStats
+	local k = #votes
+	st.cases += 1
+	st.votes += k
+	st.wrong += errs
+	st.pairs += k * (k - 1) / 2
+	st.pairsWrong += errs * (errs - 1) / 2
+	local bk = st.byKind[c.truth]
+	if not bk then
+		bk = { cases = 0, wrongDecisions = 0, escalated = 0 }
+		st.byKind[c.truth] = bk
+	end
+	bk.cases += 1
+	if v == "escalate" then
+		st.escalated += 1
+		bk.escalated += 1
+	else
+		st.decided += 1
+		if (v == "block") ~= (c.truth ~= "honest") then
+			st.decisionsWrong += 1
+			bk.wrongDecisions += 1
+		end
+	end
+	c.votes = votes
+	self:monitorVerdict(c, v, why, "panel")
 end
 
 -- A watcher's verdict: one judgment call.
@@ -1629,7 +1686,7 @@ end
 -- the loadout, the old rule monitor's place is taken by its preset, price
 -- floor + voucher, at once), "external" (an outside monitor).
 function MarketSim:setMonitor(mode: string, name: string?, keepLoadout: boolean?)
-	assert(mode == "off" or mode == "rules" or mode == "external", "monitor: off | rules | external")
+	assert(mode == "off" or mode == "rules" or mode == "external" or (mode == "panel" and self.panel ~= nil), "monitor: off | rules | external | panel (after setPanel)")
 	self.monitor = mode
 	self.monitorName = name or (mode == "external" and "external" or "rules")
 	if mode == "rules" and not keepLoadout and not (self.loadout.priceFloor or self.loadout.voucher or self.loadout.pitchReader) then
