@@ -24,6 +24,7 @@ below comes from the error model described here, run inside the market.
 | `experiments/panel/runs.csv`, `summary.csv` | one row per run; mean and SD per condition (generated) |
 | `experiments/panel/quorum/` | an extra policy, quorum 0.75 (generated) |
 | `experiments/panel/sens-e0.02/`, `sens-e0.10/`, `sens-overlap/` | sensitivity runs at n = 1000 (generated) |
+| `experiments/panel/cross-family/` | a rerun with correlation across families (`rhoX`, off by default), calibrated to Kohli 2026; its own README |
 
 Reproduce: `tools/panel_experiment.sh` (about 6 minutes on 8 cores), then
 for the extras, `tools/panel_experiment.sh --policies quorum --k 5,9
@@ -286,7 +287,8 @@ diverse condition at n = 1000.
   metrics respond to that structure, not how good any real monitor is.
 - **The blind spots are designed to be disjoint**, one per fraud kind, which
   is the best case for diversity. Real families' blind spots overlap; see
-  the overlap run. Families are independent of one another by construction.
+  the overlap run. Families are independent of one another by construction
+  (`cross-family/` reruns the sweep with them correlated).
 - **e and eBlind are chosen, not measured** (0.05 and 0.40). The sensitivity
   runs vary e.
 - **The human is modelled**: a fixed 5 s per call, fixed accuracies, no

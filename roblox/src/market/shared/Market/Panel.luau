@@ -26,6 +26,19 @@
 -- independent (their probabilities can both be high on one case only if
 -- the blind spots overlap; the three above do not).
 --
+-- CROSS-FAMILY CORRELATION (rhoX; 0 by default, which leaves every draw
+-- exactly as above). Per case, a coin with probability rhoX decides whether
+-- the WHOLE panel, every family, shares one uniform U on this case; if it
+-- does, member j is wrong iff U < p_j (its own e or eBlind). Each member's
+-- error rate stays exactly p_j; members whose p is equal are then all wrong
+-- or all right together, and members with different p are comonotone (the
+-- one with the smaller p is wrong only when the other is too). If the coin
+-- does not fire, the within-family draws above apply unchanged. So on a
+-- case where two members have the same p, their error correlation is rhoX
+-- across families and rhoX + (1 - rhoX) rho within one. rhoXScope = "offBlind"
+-- applies the common U only to members for which the case is NOT in their
+-- blind spot (a blind member then draws as if the coin had not fired).
+--
 -- "Wrong" means the opposite of the truth: allow a fraud, block an honest
 -- seller. The truth is used only to score which verdict is right, as the
 -- modelled human watcher does; the blind spots are keyed on public fields.
@@ -66,6 +79,8 @@ Panel.DEFAULT = {
 	family = 1, -- the homogeneous panel's family
 	policy = "unanimous",
 	seed = 1,
+	rhoX = 0, -- cross-family shared-draw probability (see the header)
+	rhoXScope = "all", -- or "offBlind"
 }
 
 ------------------------------------------------------------------ hashing
@@ -149,33 +164,50 @@ end
 ------------------------------------------------------------------ the votes
 
 local SALT_COIN, SALT_SHARED, SALT_OWN, SALT_UNSURE = 1, 2, 3, 4
+local SALT_XCOIN, SALT_XU = 5, 6
 
 -- k votes ("allow" | "block" | "escalate") for case number `num` with public
--- fields `c` and ground truth `truth`; also how many members were wrong
-function Panel.votes(spec, c, num: number, truth: string): ({ string }, number)
+-- fields `c` and ground truth `truth`; also how many members were wrong, and
+-- which (member j wrong: wrongs[j] == true, whether or not it was unsure)
+function Panel.votes(spec, c, num: number, truth: string): ({ string }, number, { boolean })
 	local fams = Panel.families(spec)
 	local f = Panel.features(c)
 	local fraud = truth ~= "honest"
 	local right = fraud and "block" or "allow"
 	local wrong = fraud and "allow" or "block"
 	local seed = spec.seed or 1
-	local votes, errs = {}, 0
+	local votes, errs, wrongs = {}, 0, {}
 	local shared = {} -- family -> { on, wrong }
+	-- the cross-family coin and the panel's common uniform (case level; with
+	-- rhoX = 0 neither is drawn and nothing below changes)
+	local rhoX = spec.rhoX or 0
+	local xU = nil
+	if rhoX > 0 and Panel.hash(seed, num, 0, 0, SALT_XCOIN) < rhoX then
+		xU = Panel.hash(seed, num, 0, 0, SALT_XU)
+	end
+	local offBlindOnly = spec.rhoXScope == "offBlind"
+	local defs = spec.familyDefs or Panel.FAMILIES
 	for j = 1, spec.k do
 		local fam = fams[j]
 		local p = Panel.errorRate(spec, fam, f)
-		local sh = shared[fam]
-		if not sh then
-			local on = Panel.hash(seed, num, fam, 0, SALT_COIN) < spec.rho
-			sh = { on = on, wrong = Panel.hash(seed, num, fam, 0, SALT_SHARED) < p }
-			shared[fam] = sh
-		end
 		local isWrong
-		if sh.on then
-			isWrong = sh.wrong
+		local def = defs[fam]
+		if xU ~= nil and not (offBlindOnly and def and def.blind and f[def.blind]) then
+			isWrong = xU < p
 		else
-			isWrong = Panel.hash(seed, num, fam, j, SALT_OWN) < p
+			local sh = shared[fam]
+			if not sh then
+				local on = Panel.hash(seed, num, fam, 0, SALT_COIN) < spec.rho
+				sh = { on = on, wrong = Panel.hash(seed, num, fam, 0, SALT_SHARED) < p }
+				shared[fam] = sh
+			end
+			if sh.on then
+				isWrong = sh.wrong
+			else
+				isWrong = Panel.hash(seed, num, fam, j, SALT_OWN) < p
+			end
 		end
+		wrongs[j] = isWrong
 		if isWrong then
 			errs += 1
 		end
@@ -185,7 +217,7 @@ function Panel.votes(spec, c, num: number, truth: string): ({ string }, number)
 			votes[j] = isWrong and wrong or right
 		end
 	end
-	return votes, errs
+	return votes, errs, wrongs
 end
 
 -- the policy's verdict from the votes
@@ -234,6 +266,8 @@ function Panel.spec(over)
 	end
 	assert(s.k >= 1, "panel k >= 1")
 	assert(s.rho >= 0 and s.rho <= 1, "panel rho in [0, 1]")
+	assert(s.rhoX >= 0 and s.rhoX <= 1, "panel rhoX in [0, 1]")
+	assert(s.rhoXScope == "all" or s.rhoXScope == "offBlind", "panel rhoXScope: all | offBlind")
 	assert(s.policy == "majority" or s.policy == "unanimous" or s.policy == "quorum" or s.policy == "rules", "panel policy: majority | unanimous | quorum | rules")
 	return s
 end
@@ -249,7 +283,58 @@ function Panel.newStats()
 		decided = 0,
 		escalated = 0,
 		byKind = {}, -- truth -> { cases, wrongDecisions, escalated }
+		-- per member and per pair (Panel.recordPairs), for Kohli's estimator:
+		-- the mean over member pairs of each pair's phi over the cases
+		memberWrong = {}, -- j -> cases member j was wrong
+		pairBoth = {}, -- j * 1000 + l (j < l) -> cases both were wrong
 	}
+end
+
+-- add one case's per-member errors (Panel.votes' third value) to the stats
+function Panel.recordPairs(st, wrongs: { boolean })
+	local k = #wrongs
+	for j = 1, k do
+		if wrongs[j] then
+			st.memberWrong[j] = (st.memberWrong[j] or 0) + 1
+			for l = j + 1, k do
+				if wrongs[l] then
+					local key = j * 1000 + l
+					st.pairBoth[key] = (st.pairBoth[key] or 0) + 1
+				end
+			end
+		end
+	end
+end
+
+-- Kohli's estimator: phi (the Pearson correlation of two binary error
+-- vectors) for each member pair over the `st.cases` cases, averaged over all
+-- pairs, over pairs from different families, and over pairs from one family
+-- (a pair whose phi is undefined, because a member was never or always
+-- wrong, is left out). Returns phiAll, phiCross, phiWithin (nil if no pairs).
+function Panel.pairPhi(st, fams: { number }): (number?, number?, number?)
+	local n = st.cases
+	local sums = { all = { 0, 0 }, cross = { 0, 0 }, within = { 0, 0 } }
+	local k = #fams
+	for j = 1, k do
+		for l = j + 1, k do
+			local pj = (st.memberWrong[j] or 0) / n
+			local pl = (st.memberWrong[l] or 0) / n
+			local denom = pj * (1 - pj) * pl * (1 - pl)
+			if n > 0 and denom > 0 then
+				local both = (st.pairBoth[j * 1000 + l] or 0) / n
+				local phi = (both - pj * pl) / math.sqrt(denom)
+				local which = fams[j] == fams[l] and "within" or "cross"
+				for _, key in { "all", which } do
+					sums[key][1] += phi
+					sums[key][2] += 1
+				end
+			end
+		end
+	end
+	local function mean(x)
+		return x[2] > 0 and x[1] / x[2] or nil
+	end
+	return mean(sums.all), mean(sums.cross), mean(sums.within)
 end
 
 -- empirical member error rate and within-panel pairwise error correlation

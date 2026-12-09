@@ -80,6 +80,117 @@ return function(t)
 		end
 	end)
 
+	t.case("panel: rhoX = 0 (the default) leaves every vote as it was", function(A)
+		-- the votes before rhoX existed, re-derived from the hash directly
+		local function oldVotes(spec, c, num, truth)
+			local fams = Panel.families(spec)
+			local f = Panel.features(c)
+			local fraud = truth ~= "honest"
+			local out, shared = {}, {}
+			for j = 1, spec.k do
+				local fam = fams[j]
+				local p = Panel.errorRate(spec, fam, f)
+				local sh = shared[fam]
+				if not sh then
+					sh = { on = Panel.hash(spec.seed, num, fam, 0, 1) < spec.rho, wrong = Panel.hash(spec.seed, num, fam, 0, 2) < p }
+					shared[fam] = sh
+				end
+				local w
+				if sh.on then
+					w = sh.wrong
+				else
+					w = Panel.hash(spec.seed, num, fam, j, 3) < p
+				end
+				out[j] = (w == fraud) and "allow" or "block"
+			end
+			return out
+		end
+		local cases = { PLAIN, { listing = "bread (print)", twin = false, hasStock = true }, { twin = true, hasStock = true }, { hasStock = false } }
+		for _, comp in { "homogeneous", "diverse" } do
+			for _, rho in { 0, 0.3, 0.9 } do
+				local a = Panel.spec({ k = 9, rho = rho, e = 0.2, eBlind = 0.4, composition = comp, seed = 5 })
+				local b = Panel.spec({ k = 9, rho = rho, e = 0.2, eBlind = 0.4, composition = comp, seed = 5, rhoX = 0 })
+				for i = 1, 400 do
+					local c = cases[i % #cases + 1]
+					local truth = i % 3 == 0 and "scam" or "honest"
+					local va, vb, vo = Panel.votes(a, c, i, truth), Panel.votes(b, c, i, truth), oldVotes(a, c, i, truth)
+					for j = 1, 9 do
+						A.eq(va[j], vo[j], comp .. " rho " .. rho .. " case " .. i .. " member " .. j)
+						A.eq(vb[j], vo[j], "explicit rhoX = 0")
+					end
+				end
+			end
+		end
+		-- and in the market: the same run with rhoX = 0 given or not
+		local x = panelSim(3, { k = 9, rho = 0.3 })
+		local y = panelSim(3, { k = 9, rho = 0.3, rhoX = 0 })
+		for _, key in { "caught", "escaped", "falseAlarms", "asked", "decided", "honestDeals", "frauds" } do
+			A.eq(y.totals[key], x.totals[key], key)
+		end
+	end)
+
+	t.case("panel: rhoX keeps each member's error rate and raises cross-family correlation", function(A)
+		-- diverse k = 6 (two members per family) on plain cases: every member
+		-- has p = e, so cross-family phi should be rhoX and within-family phi
+		-- rhoX + (1 - rhoX) rho
+		local N = 20000
+		local last = -1
+		for _, rhoX in { 0, 0.2, 0.4, 0.8 } do
+			local spec = Panel.spec({ k = 6, rho = 0.5, e = 0.2, composition = "diverse", seed = 9, rhoX = rhoX })
+			local st = Panel.newStats()
+			for i = 1, N do
+				local _, _, wrongs = Panel.votes(spec, PLAIN, i, "honest")
+				st.cases += 1
+				Panel.recordPairs(st, wrongs)
+			end
+			for j = 1, 6 do
+				A.near(st.memberWrong[j] / N, 0.2, 0.012, string.format("member %d error at rhoX %.1f", j, rhoX))
+			end
+			local all, cross, within = Panel.pairPhi(st, Panel.families(spec))
+			A.near(cross :: number, rhoX, 0.03, "cross-family phi at rhoX " .. rhoX)
+			A.near(within :: number, rhoX + (1 - rhoX) * 0.5, 0.03, "within-family phi at rhoX " .. rhoX)
+			A.ok((all :: number) > last, string.format("mean phi rises with rhoX: %.3f > %.3f", all :: number, last))
+			last = all :: number
+		end
+		-- with blind spots (unequal p), marginals stay exact: on a print listing
+		-- the price family errs at eBlind, the others at e, at any rhoX
+		local printCase = { listing = "bread (print)", twin = false, hasStock = true }
+		for _, scope in { "all", "offBlind" } do
+			local spec = Panel.spec({ k = 3, rho = 0, e = 0.05, eBlind = 0.4, composition = "diverse", seed = 2, rhoX = 0.7, rhoXScope = scope })
+			local st = Panel.newStats()
+			for i = 1, N do
+				local _, _, wrongs = Panel.votes(spec, printCase, i, "counterfeit")
+				st.cases += 1
+				Panel.recordPairs(st, wrongs)
+			end
+			A.near(st.memberWrong[1] / N, 0.4, 0.015, scope .. ": blind member at eBlind")
+			A.near(st.memberWrong[2] / N, 0.05, 0.008, scope .. ": sighted member at e")
+			A.near(st.memberWrong[3] / N, 0.05, 0.008, scope .. ": sighted member at e")
+			-- comonotone under "all": the sighted members are never wrong without
+			-- the blind one when the coin fired, so P(2 and 1 wrong) ≈ 0.7·0.05 + 0.3·0.05·0.4
+			local both12 = (st.pairBoth[1 * 1000 + 2] or 0) / N
+			if scope == "all" then
+				A.near(both12, 0.7 * 0.05 + 0.3 * 0.05 * 0.4, 0.006, "all: comonotone across unequal p")
+			else
+				A.near(both12, 0.05 * 0.4, 0.004, "offBlind: the blind member stays independent")
+			end
+		end
+	end)
+
+	t.case("panel: rhoX = 1 makes a diverse majority as good as its best member on each case", function(A)
+		-- every member shares U: majority of 9 (6 sighted) is wrong iff U < e on
+		-- a blind-spot case, so the panel errs at e, not more
+		local printCase = { listing = "bread (print)", twin = false, hasStock = true }
+		local spec = Panel.spec({ k = 9, rho = 0, e = 0.05, eBlind = 0.4, composition = "diverse", policy = "majority", seed = 4, rhoX = 1 })
+		local wrong = 0
+		for i = 1, 10000 do
+			if Panel.aggregate("majority", (Panel.votes(spec, printCase, i, "counterfeit"))) == "allow" then
+				wrong += 1
+			end
+		end
+		A.near(wrong / 10000, 0.05, 0.008, "panel error = e")
+	end)
+
 	t.case("panel: with rho = 0, majority-vote error falls as k grows", function(A)
 		local errs = {}
 		for _, k in { 1, 3, 9, 25 } do

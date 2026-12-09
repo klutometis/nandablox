@@ -1134,7 +1134,7 @@ function MarketSim.panelRoute(self, c)
 		return
 	end
 	local num = tonumber(string.sub(c.id, 3)) or self.nextCase
-	local votes, errs = Panel.votes(spec, c, num, c.truth)
+	local votes, errs, wrongs = Panel.votes(spec, c, num, c.truth)
 	local v, why = Panel.aggregate(spec.policy, votes, spec.quorum)
 	local st = self.panelStats
 	local k = #votes
@@ -1143,6 +1143,7 @@ function MarketSim.panelRoute(self, c)
 	st.wrong += errs
 	st.pairs += k * (k - 1) / 2
 	st.pairsWrong += errs * (errs - 1) / 2
+	Panel.recordPairs(st, wrongs)
 	local bk = st.byKind[c.truth]
 	if not bk then
 		bk = { cases = 0, wrongDecisions = 0, escalated = 0 }

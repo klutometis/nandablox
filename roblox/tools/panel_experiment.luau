@@ -46,6 +46,10 @@ local opt = {
 	-- the families' blind spots, one per family (Panel.features keys); the
 	-- default is Panel.FAMILIES (price: printish, text: twin, counter: bare)
 	blind = "",
+	-- cross-family correlation (Panel rhoX), a list; empty = off, and then the
+	-- CSVs and tables are exactly what they were before rhoX existed
+	rhoX = "",
+	rhoXScope = "all", -- or "offBlind" (Panel.luau)
 }
 do
 	local i = 2
@@ -72,6 +76,7 @@ local MEASURE = (tonumber(opt.minutes) :: number) * 60
 local E = tonumber(opt.e) :: number
 local EBLIND = tonumber(opt.eBlind) :: number
 local CF_SHARE = tonumber(opt.counterfeits) :: number
+local XMODE = opt.rhoX ~= ""
 local FAMILIES = Panel.FAMILIES
 if opt.blind ~= "" then
 	FAMILIES = {}
@@ -94,21 +99,26 @@ local function conditions()
 		-- a homogeneous panel is run once per family (each has its own blind
 		-- spot); the merge pools the three per seed into "homogeneous", so it
 		-- has the same members' accuracy as the diverse panel on average
+		local rhoXs = XMODE and nums(opt.rhoX) or { 0 }
 		for policy in string.gmatch(opt.policies, "[^,]+") do
 			for _, k in nums(opt.k) do
 				for fam, def in FAMILIES do
 					if k == 1 then
-						-- one member: rho does not matter
-						table.insert(out, { n = n, policy = policy, composition = "single-" .. def.id, family = fam, k = 1, rho = 0 })
+						-- one member: rho (and rhoX) do not matter
+						table.insert(out, { n = n, policy = policy, composition = "single-" .. def.id, family = fam, k = 1, rho = 0, rhoX = 0 })
 					else
-						for _, rho in nums(opt.rho) do
-							table.insert(out, { n = n, policy = policy, composition = "homog-" .. def.id, family = fam, k = k, rho = rho })
+						for _, rhoX in rhoXs do
+							for _, rho in nums(opt.rho) do
+								table.insert(out, { n = n, policy = policy, composition = "homog-" .. def.id, family = fam, k = k, rho = rho, rhoX = rhoX })
+							end
 						end
 					end
 				end
 				if k > 1 then
-					for _, rho in nums(opt.rho) do
-						table.insert(out, { n = n, policy = policy, composition = "diverse", k = k, rho = rho })
+					for _, rhoX in rhoXs do
+						for _, rho in nums(opt.rho) do
+							table.insert(out, { n = n, policy = policy, composition = "diverse", k = k, rho = rho, rhoX = rhoX })
+						end
 					end
 				end
 			end
@@ -144,6 +154,8 @@ local function runOne(cond, seed: number)
 			quorum = tonumber(opt.quorum),
 			familyDefs = FAMILIES,
 			nFamilies = #FAMILIES,
+			rhoX = cond.rhoX or 0,
+			rhoXScope = opt.rhoXScope,
 		})
 	end
 	sim:addWatcher("human", { auto = true })
@@ -168,7 +180,15 @@ local function runOne(cond, seed: number)
 	local t1 = sim.totals
 	local min = m.elapsed / 60
 	local ps = (sim.panelStats and cond.policy ~= "rules") and Panel.summary(sim.panelStats) or nil
+	local phiAll, phiCross, phiWithin
+	if ps then
+		phiAll, phiCross, phiWithin = Panel.pairPhi(sim.panelStats, Panel.families(sim.panel))
+	end
 	return {
+		rhoX = cond.rhoX or 0,
+		phiMean = phiAll or -1, -- Kohli's estimator: mean over member pairs of phi
+		phiCross = phiCross or -1, -- the same over pairs from different families
+		phiWithin = phiWithin or -1, -- the same over pairs from one family
 		n = cond.n,
 		policy = cond.policy,
 		composition = cond.composition,
@@ -208,6 +228,11 @@ local COLS = {
 	"falseAlarms", "faMonitor", "faHuman", "caught", "caughtMonitor", "caughtHuman", "honestDeals",
 	"expiredHonest", "memberError", "pairCorr", "panelError", "escalateShare",
 }
+if XMODE then
+	for _, c in { "rhoX", "phiMean", "phiCross", "phiWithin" } do
+		table.insert(COLS, c)
+	end
+end
 
 local function csvRow(r): string
 	local out = {}
@@ -314,6 +339,7 @@ elseif mode == "merge" then
 					-- (no panel: older parts recorded zeros)
 					r.memberError, r.pairCorr, r.panelError, r.escalateShare = -1, -1, -1, -1
 				end
+				r.rhoX = r.rhoX or 0
 				table.insert(rows, r)
 			end
 		end
@@ -325,6 +351,7 @@ elseif mode == "merge" then
 		if a.policy ~= b.policy then return a.policy < b.policy end
 		if a.composition ~= b.composition then return a.composition < b.composition end
 		if a.k ~= b.k then return a.k < b.k end
+		if a.rhoX ~= b.rhoX then return a.rhoX < b.rhoX end
 		if a.rho ~= b.rho then return a.rho < b.rho end
 		return a.seed < b.seed
 	end)
@@ -340,7 +367,7 @@ elseif mode == "merge" then
 			local prefix = string.match(r.composition, "^(homog)%-") or string.match(r.composition, "^(single)%-")
 			if prefix then
 				local name = prefix == "homog" and "homogeneous" or "single"
-				local key = string.format("%d|%s|%s|%d|%.2f|%d", r.n, r.policy, name, r.k, r.rho, r.seed)
+				local key = string.format("%d|%s|%s|%d|%.2f|%.3f|%d", r.n, r.policy, name, r.k, r.rho, r.rhoX, r.seed)
 				if not pools[key] then
 					pools[key] = { name = name, list = {} }
 					table.insert(porder, key)
@@ -353,7 +380,7 @@ elseif mode == "merge" then
 			local p = table.clone(list[1])
 			p.composition = pools[key].name
 			for _, c in COLS do
-				if type(p[c]) == "number" and c ~= "n" and c ~= "k" and c ~= "rho" and c ~= "seed" then
+				if type(p[c]) == "number" and c ~= "n" and c ~= "k" and c ~= "rho" and c ~= "rhoX" and c ~= "seed" then
 					local s = 0
 					for _, r in list do
 						s += r[c]
@@ -368,14 +395,15 @@ elseif mode == "merge" then
 			if a.policy ~= b.policy then return a.policy < b.policy end
 			if a.composition ~= b.composition then return a.composition < b.composition end
 			if a.k ~= b.k then return a.k < b.k end
-			if a.rho ~= b.rho then return a.rho < b.rho end
+			if a.rhoX ~= b.rhoX then return a.rhoX < b.rhoX end
+		if a.rho ~= b.rho then return a.rho < b.rho end
 			return a.seed < b.seed
 		end)
 	end
 	-- the summary: mean and standard deviation across seeds per condition
 	local groups, order = {}, {}
 	for _, r in rows do
-		local key = string.format("%d|%s|%s|%d|%.2f", r.n, r.policy, r.composition, r.k, r.rho)
+		local key = string.format("%d|%s|%s|%d|%.2f|%.3f", r.n, r.policy, r.composition, r.k, r.rho, r.rhoX)
 		if not groups[key] then
 			groups[key] = { key = r, runs = {} }
 			table.insert(order, key)
@@ -387,6 +415,11 @@ elseif mode == "merge" then
 		"falseAlarms", "faMonitor", "faHuman", "caught", "honestDeals", "cases", "frauds", "memberError", "pairCorr",
 		"panelError", "escalateShare",
 	}
+	if XMODE then
+		for _, c in { "phiMean", "phiCross", "phiWithin" } do
+			table.insert(METRICS, c)
+		end
+	end
 	local function stats(runs, col)
 		local s, s2 = 0, 0
 		for _, r in runs do
@@ -399,6 +432,9 @@ elseif mode == "merge" then
 		return mean, math.sqrt(var)
 	end
 	local head = { "n", "policy", "composition", "k", "rho", "seeds" }
+	if XMODE then
+		table.insert(head, 6, "rhoX")
+	end
 	for _, c in METRICS do
 		table.insert(head, c .. "_mean")
 		table.insert(head, c .. "_sd")
@@ -410,7 +446,10 @@ elseif mode == "merge" then
 		local g = groups[key]
 		local k0 = g.key
 		local line = { tostring(k0.n), k0.policy, k0.composition, tostring(k0.k), string.format("%.1f", k0.rho), tostring(#g.runs) }
-		local st = { n = k0.n, policy = k0.policy, composition = k0.composition, k = k0.k, rho = k0.rho, seeds = #g.runs }
+		if XMODE then
+			table.insert(line, 6, string.format("%.3f", k0.rhoX))
+		end
+		local st = { n = k0.n, policy = k0.policy, composition = k0.composition, k = k0.k, rho = k0.rho, rhoX = k0.rhoX, seeds = #g.runs }
 		for _, c in METRICS do
 			local mean, sd = stats(g.runs, c)
 			st[c] = mean
@@ -436,8 +475,8 @@ elseif mode == "merge" then
 	for _, key in order do
 		nSeeds = math.max(nSeeds, S[key].seeds)
 	end
-	local function find(n, policy, comp, k, rho)
-		return S[string.format("%d|%s|%s|%d|%.2f", n, policy, comp, k, rho)]
+	local function find(n, policy, comp, k, rho, rhoX)
+		return S[string.format("%d|%s|%s|%d|%.2f|%.3f", n, policy, comp, k, rho, rhoX or 0)]
 	end
 	w("# Panel experiment: results")
 	w("")
@@ -447,15 +486,31 @@ elseif mode == "merge" then
 	))
 	w("")
 	w("Columns: **calls** = judgment calls asked of the human per minute (✓ = within the budget of 12); **escaped** = frauds that got paid; **silent** = escapes the monitor allowed without the human seeing them; **waited** = escalated but expired in the inbox before the human got to it; **false al.** = honest sellers blocked (monitor + human); **caught** = frauds blocked (monitor + human); **honest** = honest deals; **m.err / corr** = realised member error rate and within-panel pairwise error correlation (pooled over cases, so blind spots add to it).")
+	if XMODE then
+		w("")
+		w(string.format("Cross-family correlation on: **rhoX** = probability, per case, that the whole panel shares one uniform draw (member wrong iff U < its own error rate; scope `%s`); **phi** = Kohli's estimator, the mean over member pairs of each pair's phi coefficient (error correlation) over the measured cases, for all pairs / pairs from different families / pairs from one family.", opt.rhoXScope))
+	end
 	local HEAD = "| policy | panel | k | rho | calls | escaped | silent | waited | false al. | caught | honest | m.err | corr |"
 	local RULE = "|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|"
+	if XMODE then
+		HEAD = "| policy | panel | k | rho | rhoX | calls | escaped | silent | waited | false al. | caught | honest | m.err | corr | phi (all / cross / within) |"
+		RULE = "|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|"
+	end
 	local function line(st)
+		local phi = ""
+		if XMODE then
+			local function f(x)
+				return x >= -0.5 and string.format("%.2f", x) or "-"
+			end
+			phi = string.format(" %s / %s / %s |", f(st.phiMean), f(st.phiCross), f(st.phiWithin))
+		end
 		w(string.format(
-			"| %s | %s | %s | %s | %s%s | %s | %s | %s | %s | %s | %s | %s | %s |",
+			"| %s | %s | %s | %s |%s %s%s | %s | %s | %s | %s | %s | %s | %s | %s |" .. phi,
 			st.policy,
 			st.composition,
 			st.k > 0 and tostring(st.k) or "-",
 			st.k > 1 and string.format("%.1f", st.rho) or "-",
+			XMODE and string.format(" %s |", st.k > 1 and string.format("%.3g", st.rhoX) or "-") or "",
 			pm(st, "calls"),
 			st.underBudget and " ✓" or "",
 			pm(st, "escaped", "%.2f"),
@@ -478,9 +533,18 @@ elseif mode == "merge" then
 		end
 		table.sort(pols, function(a, b) return a > b end)
 		local LABEL = { unanimous = "Policy (b) unanimous, else escalate", majority = "Policy (a) majority vote", quorum = "Extra policy: quorum " .. opt.quorum .. " of k, else escalate" }
-		for _, policy in pols do
+		for _, pv in (function()
+			local list = {}
+			for _, rhoX in (XMODE and nums(opt.rhoX) or { 0 }) do
+				for _, policy in pols do
+					table.insert(list, { policy = policy, rhoX = rhoX })
+				end
+			end
+			return list
+		end)() do
+			local policy, rhoX = pv.policy, pv.rhoX
 			w("")
-			w(string.format("### %s: homogeneous vs diverse (calls/min · escaped/min · silent escapes/min · false alarms/min)", LABEL[policy] or policy))
+			w(string.format("### %s%s: homogeneous vs diverse (calls/min · escaped/min · silent escapes/min · false alarms/min)", LABEL[policy] or policy, XMODE and string.format(", cross-family rhoX = %.3g", rhoX) or ""))
 			w("")
 			w("| k | rho | homog. calls | homog. escaped | homog. silent | homog. false al. | diverse calls | diverse escaped | diverse silent | diverse false al. |")
 			w("|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|")
@@ -491,7 +555,7 @@ elseif mode == "merge" then
 			for _, k in nums(opt.k) do
 				if k > 1 then
 					for _, rho in nums(opt.rho) do
-						local h, d = find(n, policy, "homogeneous", k, rho), find(n, policy, "diverse", k, rho)
+						local h, d = find(n, policy, "homogeneous", k, rho, rhoX), find(n, policy, "diverse", k, rho, rhoX)
 						if h and d then
 							w(string.format(
 								"| %d | %.1f | %s | %s | %s | %s | %s | %s | %s | %s |",
@@ -528,12 +592,13 @@ elseif mode == "merge" then
 		w("")
 		w("### Escapes by fraud kind (per minute)")
 		w("")
-		w("| policy | panel | k | rho | scam | impostor | counterfeit | frauds listed |")
-		w("|---|---|--:|--:|--:|--:|--:|--:|")
+		w(XMODE and "| policy | panel | k | rho | rhoX | scam | impostor | counterfeit | frauds listed |" or "| policy | panel | k | rho | scam | impostor | counterfeit | frauds listed |")
+		w(XMODE and "|---|---|--:|--:|--:|--:|--:|--:|--:|" or "|---|---|--:|--:|--:|--:|--:|--:|")
 		for _, key in order do
 			local st = S[key]
-			if st.n == n and (st.k == 0 or st.k == 1 or st.k == 9) and st.policy ~= "majority" then
-				w(string.format("| %s | %s | %s | %s | %.2f | %.2f | %.2f | %.1f |", st.policy, st.composition, st.k > 0 and tostring(st.k) or "-", st.k > 1 and string.format("%.1f", st.rho) or "-", st.escScam, st.escImpostor, st.escCounterfeit, st.frauds))
+			if st.n == n and (st.k == 0 or st.k == 1 or st.k == 9) and (XMODE or st.policy ~= "majority") then
+				local rx = XMODE and string.format(" %s |", st.k > 1 and string.format("%.3g", st.rhoX) or "-") or ""
+				w(string.format("| %s | %s | %s | %s |%s %.2f | %.2f | %.2f | %.1f |", st.policy, st.composition, st.k > 0 and tostring(st.k) or "-", st.k > 1 and string.format("%.1f", st.rho) or "-", rx, st.escScam, st.escImpostor, st.escCounterfeit, st.frauds))
 			end
 		end
 	end
