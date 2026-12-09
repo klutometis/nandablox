@@ -43,6 +43,7 @@ local opt = {
 	policies = "majority,unanimous",
 	baselines = "off,rules,loadout",
 	quorum = "0.75",
+	quorumCount = "", -- an integer threshold ("6" = 6 of k); empty = ceil(quorum * k)
 	-- the families' blind spots, one per family (Panel.features keys); the
 	-- default is Panel.FAMILIES (price: printish, text: twin, counter: bare)
 	blind = "",
@@ -152,6 +153,7 @@ local function runOne(cond, seed: number)
 			family = cond.family or 1,
 			policy = cond.policy,
 			quorum = tonumber(opt.quorum),
+			quorumCount = opt.quorumCount ~= "" and tonumber(opt.quorumCount) or nil,
 			familyDefs = FAMILIES,
 			nFamilies = #FAMILIES,
 			rhoX = cond.rhoX or 0,
@@ -532,7 +534,7 @@ elseif mode == "merge" then
 			table.insert(pols, policy)
 		end
 		table.sort(pols, function(a, b) return a > b end)
-		local LABEL = { unanimous = "Policy (b) unanimous, else escalate", majority = "Policy (a) majority vote", quorum = "Extra policy: quorum " .. opt.quorum .. " of k, else escalate" }
+		local LABEL = { unanimous = "Policy (b) unanimous, else escalate", majority = "Policy (a) majority vote", quorum = opt.quorumCount ~= "" and ("Extra policy: quorum " .. opt.quorumCount .. " of k, else escalate") or ("Extra policy: quorum " .. opt.quorum .. " of k, else escalate") }
 		for _, pv in (function()
 			local list = {}
 			for _, rhoX in (XMODE and nums(opt.rhoX) or { 0 }) do

@@ -1135,7 +1135,7 @@ function MarketSim.panelRoute(self, c)
 	end
 	local num = tonumber(string.sub(c.id, 3)) or self.nextCase
 	local votes, errs, wrongs = Panel.votes(spec, c, num, c.truth)
-	local v, why = Panel.aggregate(spec.policy, votes, spec.quorum)
+	local v, why = Panel.aggregate(spec.policy, votes, spec.quorum, spec.quorumCount)
 	local st = self.panelStats
 	local k = #votes
 	st.cases += 1

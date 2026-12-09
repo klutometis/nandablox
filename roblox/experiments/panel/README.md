@@ -120,7 +120,7 @@ market replays identically for every k (tested).
 | (c) | `rules`: `MarketSim.ruleMonitor`, the four lines, keyword line off | twins, the gray zone |
 | (c') | `loadout`: the game's "rules" setting (price floor + voucher preset, friction 1) | listings > 25% under market, unvouched |
 | (d) | `off`: every case to the human | everything |
-| extra | `quorum`: applied when ≥ ceil(0.75 k) agree, else escalated | close votes |
+| extra | `quorum`: applied when ≥ ceil(0.75 k) agree (or ≥ `--quorumCount` exactly), else escalated | close votes |
 
 ## Run length and steady state
 

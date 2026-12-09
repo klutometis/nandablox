@@ -205,7 +205,10 @@ goes too: at rhoX = 1 the diverse panel is exactly a single member (6.71 vs
    breaks because the common draw makes a blind family's three members fail
    as a bloc, leaving 6 of 9 against them, short of 7. When the common draw
    skips blind members (offBlind scope) the diverse quorum is 4.9 calls and
-   1.97 escapes.
+   1.97 escapes. A 6-of-9 quorum (`quorum6/`) gets the advantage back: 0.5
+   calls and 1.17 escapes, against 4.71 homogeneous. But at k = 9 it
+   behaves almost exactly like majority vote, so nearly all of its escapes
+   are silent.
 3. **No quiet queue for diverse panels under unanimity.** Calls fall
    (82.8 → 48.6/min at Kohli's level; 15.7 at rhoX = 1) and silent escapes
    rise (0.00 → 0.99; 2.09 at rhoX = 1), but calls never get under the

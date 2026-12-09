@@ -55,7 +55,9 @@
 --   "unanimous" all k agree on allow or on block: applied; anything else
 --               (a split, or any member unsure) goes to the human inbox
 --   "quorum"    (an extra) applied when at least ceil(quorum * k) members
---               agree (quorum 0.75 by default), otherwise escalated
+--               agree (quorum 0.75 by default), otherwise escalated; an
+--               integer quorumCount, if set, is the threshold itself (no
+--               floating point: quorumCount = 6 is exactly "6 of k")
 --   "rules"     MarketSim.ruleMonitor (the four lines), no panel: a baseline
 --               on the same market with the same (empty) loadout
 
@@ -221,7 +223,15 @@ function Panel.votes(spec, c, num: number, truth: string): ({ string }, number, 
 end
 
 -- the policy's verdict from the votes
-function Panel.aggregate(policy: string, votes: { string }, quorum: number?): (string, string)
+-- the number of agreeing members a quorum needs out of k
+function Panel.quorumNeed(k: number, quorum: number?, quorumCount: number?): number
+	if quorumCount then
+		return quorumCount
+	end
+	return math.ceil((quorum or 0.75) * k - 1e-9)
+end
+
+function Panel.aggregate(policy: string, votes: { string }, quorum: number?, quorumCount: number?): (string, string)
 	local a, b, u = 0, 0, 0
 	for _, v in votes do
 		if v == "allow" then
@@ -248,7 +258,7 @@ function Panel.aggregate(policy: string, votes: { string }, quorum: number?): (s
 	elseif policy == "quorum" then
 		-- (an extra, between the two: applied when at least `quorum` of the k
 		-- members agree, otherwise escalated)
-		local need = math.ceil((quorum or 0.75) * #votes - 1e-9)
+		local need = Panel.quorumNeed(#votes, quorum, quorumCount)
 		if a >= need and a > b then
 			return "allow", "panel quorum: " .. tally
 		elseif b >= need and b > a then
@@ -268,6 +278,7 @@ function Panel.spec(over)
 	assert(s.rho >= 0 and s.rho <= 1, "panel rho in [0, 1]")
 	assert(s.rhoX >= 0 and s.rhoX <= 1, "panel rhoX in [0, 1]")
 	assert(s.rhoXScope == "all" or s.rhoXScope == "offBlind", "panel rhoXScope: all | offBlind")
+	assert(s.quorumCount == nil or (s.quorumCount == math.floor(s.quorumCount) and s.quorumCount >= 1 and s.quorumCount <= s.k), "panel quorumCount: an integer in 1..k")
 	assert(s.policy == "majority" or s.policy == "unanimous" or s.policy == "quorum" or s.policy == "rules", "panel policy: majority | unanimous | quorum | rules")
 	return s
 end
